@@ -5,7 +5,7 @@
 Versioned key-constraint memory store with partial priority ordering, dependency derivation rules, and preferred-repair certain-answer evaluation.
 
 - **Upstream Reference**: [arXiv:2612.24625 (Abstract)](https://arxiv.org/abs/2612.24625) | [arXiv:2612.24625v1 (HTML)](https://arxiv.org/html/2612.24625v1)
-- **Runtime**: Python $\ge 3.10$, standard library only (`requirements.txt` has zero third-party dependencies).
+- **Runtime**: Python 3.10 or newer, standard library only (`requirements.txt` has zero third-party dependencies).
 
 ---
 
@@ -24,44 +24,38 @@ When incomparable versions conflict, picking an arbitrary winner silently fabric
 ## Formal Model
 
 ### 1. Functional Key Schema & Content-Addressed Store
-Every key $K = (\text{entity}, \text{attribute})$ satisfies a functional constraint (at most one active value in any consistent world). Stored versions are content-addressed via SHA-256 digests so internal state, repair identifiers, query outputs, and conflict witnesses are strictly **order-independent** across arbitrary insertion permutations:
+Every key $`K = (\text{entity}, \text{attribute})`$ satisfies a functional constraint (at most one active value in any consistent world). Stored versions are content-addressed via SHA-256 digests so internal state, repair identifiers, query outputs, and conflict witnesses are strictly **order-independent** across arbitrary insertion permutations:
 
-- **Fact version**: $f = (K, v, \tau, t)$ with non-null value $v$, integer trust tier $\tau \in \mathbb{Z}$, and optional timestamp $t \in \mathbb{R} \cup \{\bot\}$.
-- **Deletion version**: $d = (K, \bot_{\text{del}}, \tau, t)$ retracting key $K$ at trust tier $\tau$ and optional timestamp $t$.
-- **Dependency rule**: $R : (K_1, \dots, K_m) \to K_{\text{target}}$ deriving target `FactVersion` candidates inside each repair branch with weakest-link trust propagation $\tau_{\text{derived}} = \min(\tau_R, \min_i \tau_i)$ and timestamp $\max_i t_i$ when all antecedents are dated (or $\bot$ if any antecedent is undated).
+- **Fact version**: $`f = (K, v, \tau, t)`$ with non-null value $`v`$, integer trust tier $`\tau \in \mathbb{Z}`$, and optional timestamp $`t \in \mathbb{R} \cup \{\bot\}`$.
+- **Deletion version**: $`d = (K, \bot_{\text{del}}, \tau, t)`$ retracting key $`K`$ at trust tier $`\tau`$ and optional timestamp $`t`$.
+- **Dependency rule**: $`R : (K_1, \dots, K_m) \to K_{\mathrm{target}}`$ derives a `FactVersion` inside each repair branch. The default trust is $`\min_i \tau_i`$, capped at the rule's trust $`\tau_R`$ when specified. With `trust_policy="fixed"`, trust is always $`\tau_R`$. The timestamp is $`\max_i t_i`$ if all inputs are dated and $`\bot`$ otherwise.
 
-### 2. Partial Priority Order ($\succ$)
-For any two versions $u, w$ competing on the same functional key $K$, $u$ **strictly dominates** $w$ ($u \succ w$) iff:
+### 2. Partial Priority Order
+For versions $`u`$ and $`w`$ of the same key, higher trust wins. At equal trust, a later timestamp wins only if both versions are dated. The strict priority relation is
 
-$$u.\tau > w.\tau \quad \lor \quad \bigl(u.\tau = w.\tau \;\land\; u.t \neq \bot \;\land\; w.t \neq \bot \;\land\; u.t > w.t\bigr)$$
+```math
+\begin{aligned}
+u \succ w \iff {} & \tau_u > \tau_w \\[4pt]
+& \lor \bigl(\tau_u = \tau_w \land t_u \ne \bot \land t_w \ne \bot \land t_u > t_w\bigr).
+\end{aligned}
+```
 
-Undated versions ($t = \bot$) at equal trust—or distinct claims sharing identical $(\tau, t)$—are **incomparable** ($u \not\succ w$ and $w \not\succ u$).
+Undated versions ($`t = \bot`$) at equal trust—or distinct claims sharing identical $`(\tau, t)`$—are **incomparable** ($`u \not\succ w`$ and $`w \not\succ u`$).
 
 ### 3. Maximal Preferred Repairs & Dependency Closure
-Keys are partitioned into independent dependency components and topologically stratified via Tarjan's Strongly Connected Components (with bounded fixed-point convergence for cyclic rules). At each stratum, dominated versions on key $K$ are pruned to $\max_{\succ}(V_K)$ and grouped by distinct outcome state (`VALUE(v)` vs `DELETED`), branching partial worlds into the exact set of maximal preferred repairs $\mathcal{I}_{\succ}(\mathcal{M})$.
+Keys are partitioned into independent dependency components and topologically stratified via Tarjan's Strongly Connected Components (with bounded fixed-point convergence for cyclic rules). At each stratum, dominated versions on key $`K`$ are pruned to $`\max_{\succ}(V_K)`$ and grouped by distinct outcome state (`VALUE(v)` vs `DELETED`), branching partial worlds into the exact set of maximal preferred repairs $`\mathcal{I}_{\succ}(\mathcal{M})`$.
 
 ### 4. Certain-Answer Path Query Evaluation
-Given a rooted functional path query $q = e_0 . a_1 . a_2 \dots a_k$:
+A rooted query $`q = e_0.a_1.a_2 \dots a_k`$ follows attributes starting at $`e_0`$.
 
-- If $\forall I_1, I_2 \in \mathcal{I}_{\succ}(\mathcal{M}),\; q(I_1) = q(I_2) = y$, the engine returns `CertainResult(status="CERTAIN", value=y, witnesses=(), repair_count=N)`.
-- Otherwise, the engine returns `CertainResult(status="UNDETERMINED", value=None, witnesses=W, repair_count=N)`, where $W$ projects out unrelated store keys and strips shared non-conflicting path prefixes to pinpoint the minimal root `divergence_key` and causal lineage for each distinct candidate value.
+- If the same value $`y`$ satisfies $`q(I)=y`$ for every repair $`I \in \mathcal{I}_{\succ}(\mathcal{M})`$, the engine returns `CertainResult(status="CERTAIN", value=y, witnesses=(), repair_count=N)`.
+- Otherwise, the engine returns `CertainResult(status="UNDETERMINED", value=None, witnesses=W, repair_count=N)`, where $`W`$ projects out unrelated store keys and strips shared non-conflicting path prefixes to pinpoint the minimal root `divergence_key` and causal lineage for each distinct candidate value.
 
 ---
 
 ## Architecture Pipeline
 
-```mermaid
-flowchart LR
-    A["Raw Transcript or API Calls"] --> B["TranscriptAdapter (LLM HTTP or Deterministic Parser)"]
-    B --> C["MemoryStore (Content-Addressed Facts, Deletions, Rules)"]
-    C --> D["Partial-Order Comparator & DAG Pruner (trust, valid_time)"]
-    D --> E["Tarjan SCC & Dependency Closure Across Repair Branches"]
-    E --> F["Maximal Preferred Repairs"]
-    F --> G["Rooted PathQuery Evaluator"]
-    G --> H{"All Preferred Repairs Agree?"}
-    H -- "Yes" --> I["CertainResult: CERTAIN + Deterministic Value"]
-    H -- "No" --> J["CertainResult: UNDETERMINED + Minimal Conflict Witnesses"]
-```
+![A query is certain only when every preferred repair yields the same result.](docs/architecture.svg)
 
 ---
 
