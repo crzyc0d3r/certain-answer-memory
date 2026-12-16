@@ -1,0 +1,2 @@
+# Zero third-party runtime dependencies.
+# certain-answer-memory runs entirely on the Python >= 3.10 standard library.
