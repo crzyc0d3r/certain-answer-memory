@@ -224,9 +224,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     transcript_arg = args.transcript
-    candidate_path = Path(transcript_arg)
-    if candidate_path.is_file():
-        transcript_text = candidate_path.read_text(encoding="utf-8")
+    is_existing_file = False
+    if "\n" not in transcript_arg and "\r" not in transcript_arg:
+        try:
+            is_existing_file = Path(transcript_arg).is_file()
+        except OSError:
+            is_existing_file = False
+    if is_existing_file:
+        transcript_text = Path(transcript_arg).read_text(encoding="utf-8")
     else:
         transcript_text = transcript_arg
 

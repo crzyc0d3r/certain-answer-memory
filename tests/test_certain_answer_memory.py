@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import io
 import itertools
 import json
 import os
 import random
+from types import MappingProxyType
 from typing import Any
 import unittest
 from unittest import mock
@@ -324,6 +326,73 @@ class TestDependencyCascadeAndConvergence(unittest.TestCase):
         self.assertEqual(evaluate_query(bounded, "N").value, 1)
         self.assertEqual(evaluate_query(bounded, "M").value, 2)
 
+        # Multi-branch symmetric reinforcing cycle converges to exact 2 repairs
+        multi_branch = MemoryStore()
+        multi_branch.add_fact("A", "x", trust=2)
+        multi_branch.add_fact("A", "y", trust=2)
+        multi_branch.add_rule("A", "B", mapping={"x": "b1", "y": "b2"}, name="ab_sym")
+        multi_branch.add_rule("B", "A", mapping={"b1": "x", "b2": "y"}, name="ba_sym")
+        mb_repairs = generate_preferred_repairs(multi_branch)
+        self.assertEqual(len(mb_repairs), 2)
+        mb_res = evaluate_query(multi_branch, "B")
+        self.assertEqual(mb_res.status, "UNDETERMINED")
+        self.assertEqual({w.candidate_value for w in mb_res.witnesses}, {"b1", "b2"})
+
+        with self.assertRaises(ValueError):
+            evaluate_query(multi_branch, "B", max_fixpoint_steps=0)
+
+        with self.assertRaises(TypeError):
+            multi_branch.add_rule_object("not_a_rule")  # type: ignore[arg-type]
+
+        # Verify component-repair cache invalidates across mutations and repairs are read-only
+        cache_store = MemoryStore()
+        cache_store.add_fact("svc.owner", "team_a", trust=1)
+        self.assertEqual(evaluate_query(cache_store, "svc.owner").value, "team_a")
+        cache_store.add_fact("svc.owner", "team_b", trust=2)
+        self.assertEqual(evaluate_query(cache_store, "svc.owner").value, "team_b")
+        cache_store.add_rule("svc.owner", "svc.tier", mapping={"team_b": "gold"})
+        self.assertEqual(evaluate_query(cache_store, "svc.tier").value, "gold")
+        cache_store.add_deletion("svc.owner", trust=3)
+        self.assertIsNone(evaluate_query(cache_store, "svc.owner").value)
+        self.assertIsNone(evaluate_query(cache_store, "svc.tier").value)
+        rep = generate_preferred_repairs(cache_store)[0]
+        with self.assertRaises(TypeError):
+            rep.branches[FactKey.parse("svc.owner")] = rep.get_branch("svc.owner")  # type: ignore[index]
+
+    def test_derived_vs_base_conflict_reports_conflicting_key_as_divergence_key(self) -> None:
+        store = MemoryStore()
+        store.add_fact("u.role", "dba", trust=2, valid_time=None, source="hr")
+        store.add_fact("u.clearance", "L3", trust=2, valid_time=None, source="sec")
+        store.add_rule(
+            sources=["u.role", "u.clearance"],
+            target="u.prod_db_access",
+            mapping={("dba", "L3"): "ALLOW"},
+            name="policy_allow",
+        )
+        # Equal-trust incomparable base fact directly conflicting with derived ALLOW
+        store.add_fact("u.prod_db_access", "DENY", trust=2, valid_time=None, source="override_note")
+
+        res = evaluate_query(store, "u.prod_db_access")
+        self.assertEqual(res.status, "UNDETERMINED")
+        self.assertEqual(res.repair_count, 2)
+        self.assertEqual({w.candidate_value for w in res.witnesses}, {"ALLOW", "DENY"})
+        for wit in res.witnesses:
+            self.assertEqual(wit.divergence_key, FactKey.parse("u.prod_db_access"))
+
+    def test_preferred_repair_deepcopy_preserves_mapping_proxy(self) -> None:
+        store = MemoryStore()
+        store.add_fact("svc.region", "us-east-1", trust=3)
+        store.add_rule("svc.region", "svc.tier", mapping={"us-east-1": "primary"})
+        repair = generate_preferred_repairs(store)[0]
+
+        cloned = copy.deepcopy(repair)
+        self.assertEqual(cloned, repair)
+        self.assertIsNot(cloned, repair)
+        self.assertIsInstance(cloned.branches, MappingProxyType)
+        self.assertEqual(cloned.as_dict(), repair.as_dict())
+        with self.assertRaises(TypeError):
+            cloned.branches[FactKey.parse("svc.region")] = cloned.get_branch("svc.region")  # type: ignore[index]
+
 
 class TestRootedPathQueriesAndDeletions(unittest.TestCase):
     """Verify multi-hop rooted path queries, minimal witness isolation, and versioned deletions."""
@@ -458,6 +527,11 @@ class TestLLMAdapterAndCLI(unittest.TestCase):
             r3: CertainResult = evaluate_query(store, q3)
             self.assertEqual(r3.status, "CERTAIN")
             self.assertIsNone(r3.value)
+
+            # Bracketed date-prefixed note metadata does not crash extraction
+            note_bundle = extract_deterministic("[2026-04-15 standup] app.owner = sre")
+            self.assertEqual(len(note_bundle.facts), 1)
+            self.assertEqual(note_bundle.facts[0].value, "sre")
 
     def test_mocked_openai_and_anthropic_http_adapters_and_error_fallback(self) -> None:
         openai_body = {

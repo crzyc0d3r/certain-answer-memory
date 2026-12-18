@@ -258,8 +258,11 @@ def _extract_line_metadata(line: str) -> tuple[str, int, float | None, str]:
                 except ValueError:
                     pass
             if re.match(r"^\d{4}-\d{2}-\d{2}(?:[T\s].+)?$", part):
-                valid_time = normalize_valid_time(part)
-                continue
+                try:
+                    valid_time = normalize_valid_time(part)
+                    continue
+                except ValueError:
+                    pass
             for word in part.lower().split():
                 if word in _TRUST_WORDS and not trust_explicit:
                     trust = _TRUST_WORDS[word]

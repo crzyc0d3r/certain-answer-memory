@@ -359,6 +359,8 @@ class DependencyRule:
     rule_id: str = field(init=False)
 
     def __post_init__(self) -> None:
+        if not callable(self.derive_fn):
+            raise TypeError("DependencyRule.derive_fn must be callable.")
         norm_sources = tuple(FactKey.parse(k) for k in self.source_keys)
         if not norm_sources:
             raise ValueError("DependencyRule must specify at least one source key.")
@@ -528,6 +530,13 @@ class MemoryStore:
     def __init__(self) -> None:
         self._versions_by_key: dict[FactKey, dict[str, KeyVersion]] = {}
         self._rules_by_id: dict[str, DependencyRule] = {}
+        self._component_repairs_cache: dict[int, Any] = {}
+
+    def _get_cached_component_repairs(self, max_fixpoint_steps: int) -> Any:
+        return self._component_repairs_cache.get(max_fixpoint_steps)
+
+    def _set_cached_component_repairs(self, max_fixpoint_steps: int, value: Any) -> None:
+        self._component_repairs_cache[max_fixpoint_steps] = value
 
     def add_fact(
         self,
@@ -578,6 +587,7 @@ class MemoryStore:
         if existing is not None:
             return existing
         bucket[version.version_id] = version
+        self._component_repairs_cache.clear()
         return version
 
     def add_rule(
@@ -614,14 +624,18 @@ class MemoryStore:
         if existing is not None:
             return existing
         self._rules_by_id[rule.rule_id] = rule
+        self._component_repairs_cache.clear()
         return rule
 
     def add_rule_object(self, rule: DependencyRule) -> DependencyRule:
         """Insert an already-constructed `DependencyRule` idempotently."""
+        if not isinstance(rule, DependencyRule):
+            raise TypeError(f"Expected DependencyRule, got {type(rule).__name__}")
         existing = self._rules_by_id.get(rule.rule_id)
         if existing is not None:
             return existing
         self._rules_by_id[rule.rule_id] = rule
+        self._component_repairs_cache.clear()
         return rule
 
     def keys(self) -> tuple[FactKey, ...]:

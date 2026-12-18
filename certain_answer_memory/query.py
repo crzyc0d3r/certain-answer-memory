@@ -434,6 +434,16 @@ def evaluate_query(
     common_version_ids = set.intersection(
         *(set(wf.version_id for wf in item[3]) for item in selected)
     )
+    selected_repairs = [item[2] for item in selected]
+    key_diverges_cache: dict[FactKey, bool] = {}
+
+    def _key_diverges(key: FactKey) -> bool:
+        diverges = key_diverges_cache.get(key)
+        if diverges is None:
+            tokens = {repair.get_branch(key).outcome_token for repair in selected_repairs}
+            diverges = len(tokens) > 1
+            key_diverges_cache[key] = diverges
+        return diverges
 
     witnesses: list[ConflictWitness] = []
     for _, cand_val, best_repair, full_trace in selected:
@@ -442,7 +452,10 @@ def evaluate_query(
         )
         if not diff_facts:
             diff_facts = full_trace
-        divergence_key = diff_facts[0].key
+        divergence_key = next(
+            (wf.key for wf in diff_facts if _key_diverges(wf.key)),
+            diff_facts[-1].key,
+        )
         witnesses.append(
             ConflictWitness(
                 candidate_value=cand_val,

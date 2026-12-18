@@ -70,8 +70,63 @@ A rooted query $`q = e_0.a_1.a_2 \dots a_k`$ follows attributes starting at $`e_
 | `certain_answer_memory/llm_adapter.py` | Optional stdlib `urllib.request` JSON adapter (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) with automatic deterministic rule-based transcript and question parsing fallback. |
 | `certain_answer_memory/cli.py` | Command-line runner supporting `--demo`, `--transcript`, `--query`, `--show-repairs`, and `--json`. |
 | `certain_answer_memory/__main__.py` | Module entry point enabling `python -m certain_answer_memory`. |
+| `docs/architecture.svg` | Vector pipeline diagram illustrating repair pruning, dependency closure, and certain-answer evaluation. |
+| `use_cases/__init__.py` | Practical operational use-case exports and deterministic runner (`run_all_use_cases`). |
+| `use_cases/__main__.py` | Command-line runner enabling `python -m use_cases [--json] [--seed N] [--case SLUG]`. |
+| `use_cases/incident_escalation.py` | Production incident on-call escalation & runbook routing with multi-hop path queries, convergent SLA derivation, SRE overrides, and order-invariance verification. |
+| `use_cases/entitlement_audit.py` | Zero-trust IAM entitlement compliance auditing with multi-source policy rules, diamond correlation, revocation cascades, transcript ingestion, and priority DAG metrics. |
+| `use_cases/deployment_reconciliation.py` | Multi-region agent deployment & config reconciliation with dated-vs-undated hotfix conflicts, diamond compatibility invariants, bidirectional cyclic failover rules, and explicit pins. |
+| `benchmarks/__init__.py` | Benchmark package exports (`NaiveLWWStore`, `run_benchmarks`). |
+| `benchmarks/bench_use_cases.py` | Offline latency, peak-memory, and soundness benchmark suite comparing `certain_answer_memory` against a trust/timestamp-aware Last-Write-Wins baseline. |
 | `tests/__init__.py` | Unit test package marker. |
-| `tests/test_certain_answer_memory.py` | Verification suite covering 720-permutation order independence, partial-order abstention, multi-hop convergent/divergent dependency cascades, deletions, and adapter fallback. |
+| `tests/test_certain_answer_memory.py` | Core verification suite covering 720-permutation order independence, partial-order abstention, multi-hop convergent/divergent dependency cascades, cyclic SCCs, deletions, and adapter fallback. |
+| `tests/test_use_cases.py` | End-to-end unit tests for all three practical use cases, input validation, defensive copying, `PYTHONHASHSEED` invariance, and offline benchmark contracts. |
+
+---
+
+## Practical Use Cases
+
+The `use_cases/` package implements three standalone, offline operational workflows that exercise different combinations of `certain_answer_memory`'s core mechanisms:
+
+1. **Production Incident On-Call Escalation & Runbook Routing (`use_cases/incident_escalation.py`)**
+   - Ingests conflicting undated Slack notes, dated CMDB syncs, versioned pager retirements (`DeletionVersion`), and authoritative SRE commander overrides into `MemoryStore`.
+   - Evaluates 3-hop rooted `PathQuery` chains (`<service>.owner_team.primary_oncall.pager_channel`) alongside derived `compliance_sla` rules, abstaining (`HOLD_AND_ESCALATE_IC`) with stripped minimal `ConflictWitness` diagnostics when ownership diverges while still deriving convergent `CERTAIN` SLAs, then verifying exact transition to `AUTO_PAGE` / `FALLBACK_BACKUP_ROTATION` after overrides and across shuffled ingestion orders.
+
+2. **Zero-Trust Identity & Access Entitlement Compliance Auditing (`use_cases/entitlement_audit.py`)**
+   - Combines structured directory records with offline audit-ticket transcripts parsed by `TranscriptAdapter` and entity-verified natural-language queries translated by `translate_question_deterministic`.
+   - Exercises multi-source `DependencyRule` policies (`(role, clearance) -> prod_db_access`), genuine two-axis diamond branch correlation (`u_ben`: `iam_profile -> {role, clearance} -> prod_db_access`, where conflicting profiles `oncall_dba_l2 -> (dba, L2)` and `senior_dev_l3 -> (developer, L3)` leave both `role` and `clearance` `UNDETERMINED` while converging to `CERTAIN("READ_ONLY")`, whereas uncorrelated Cartesian cross-pairs `(dba, L3) -> ALLOW` and `(developer, L2) -> DENY` would diverge), authoritative offboarding revocation cascades (`DENY`), incomparable undated revocations (`QUARANTINE_REVIEW`), priority DAG pruning metrics (`build_priority_dag`), and component factorization (`connected_key_components`, `count_preferred_repairs`, `generate_component_repairs`).
+
+3. **Multi-Region Agent Deployment & Config Reconciliation (`use_cases/deployment_reconciliation.py`)**
+   - Reconciles out-of-order regional agent reports, active dated CI manifests vs. undated emergency hotfix notes (`maximal_undominated_versions`), branch-correlated diamond slot-compatibility invariants (`schema_compatible = True` even under slot conflict), bidirectional reinforcing cyclic failover rules (`active_region <-> failover_region` solved via Tarjan SCC fixed-point closure, including `dr-standby-svc` which reports only `failover_region` and relies on the reverse `failover_region -> active_region` edge to derive `active_region` and `tls_profile`), explicit high-trust canary endpoint pins, and 3-hop TLS rollout gating (`<app>.active_region.ingress_gw.tls_profile`).
+
+### Run Practical Use Cases
+```bash
+python -m use_cases
+python -m use_cases --json --seed 42
+python -m use_cases --case incident_escalation --json
+```
+
+---
+
+## Benchmarks
+
+`benchmarks/bench_use_cases.py` measures real wall-clock execution latency (`time.perf_counter`, untimed warmup, `tracemalloc` isolated to a dedicated memory pass) and compares `certain_answer_memory` against `NaiveLWWStore`—a trust- and timestamp-aware Last-Write-Wins baseline that breaks incomparable partial-order conflicts by arrival order—comparing canonical ingestion against 12 non-canonical permutations (1 reversed and 11 seeded-shuffled; 13 orderings evaluated in total). Ground-truth ambiguity and expected values are computed by an independent repair-multiplicity oracle (`generate_preferred_repairs` resolved directly over repair branch maps, independent of `evaluate_query`) to empirically measure exact-match accuracy on certain queries, unsafe-guess rates on ambiguous queries, whole-workload order invariance, and per-query order invariance.
+
+### Run Benchmarks
+```bash
+python -m benchmarks.bench_use_cases
+python -m benchmarks.bench_use_cases --json --runs 20 --seed 42
+```
+
+### Measured Local Results (`--runs 20 --seed 42`, Python 3.13.9, Windows, offline)
+
+| Use Case | Queries (Certain / Ambig.) | Preferred Repairs | Mean (ms) | P50 (ms) | P95 (ms) | Throughput (ops/s) | Peak Mem (KB) | Unsafe Guess Rate (Certain vs. LWW) | Whole-Workload Order Inv. (Certain vs. LWW) | Per-Query Order Inv. (Certain vs. LWW) | Naive LWW Mean (ms) / Peak (KB) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `incident_escalation` | 20 (12 / 8) | 64 | 5.56 | 5.60 | 5.75 | 179.8 | 105.8 | 0.0% vs. 100.0% | 100.0% vs. 0.0% | 100.0% vs. 60.0% | 0.46 / 7.5 |
+| `entitlement_audit` | 30 (22 / 8) | 16 | 6.43 | 6.43 | 6.63 | 155.6 | 68.0 | 0.0% vs. 100.0% | 100.0% vs. 0.0% | 100.0% vs. 73.3% | 0.47 / 7.4 |
+| `deployment_reconciliation` | 54 (45 / 9) | 32 | 21.08 | 21.13 | 21.58 | 47.4 | 170.4 | 0.0% vs. 100.0% | 100.0% vs. 0.0% | 100.0% vs. 83.3% | 2.24 / 20.9 |
+
+> **Latency vs. Soundness Tradeoff**: `NaiveLWWStore` executes in ~0.5–2.2 ms (~7–21 KB peak) because it collapses each key into a single arrival-order guess—achieving **100.0% exact match on certain queries** across permutations, but producing **100.0% unsafe guesses** on partially ordered conflicts, **0.0% whole-workload order invariance**, and **60.0%–83.3% per-query order invariance** (flipping on 100% of ambiguous queries across permutations). `certain_answer_memory` trades ~5.6–21.1 ms (~68–170 KB peak) per full multi-entity reconciliation pass for **100.0% exact match on certain queries**, **0.0% unsafe guesses**, minimal causal conflict witnesses, and **100.0% whole-workload and per-query permutation invariance**.
 
 ---
 
