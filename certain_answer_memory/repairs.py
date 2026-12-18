@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections import deque
+import copy
 from dataclasses import dataclass
 import hashlib
 import itertools
 import json
+from types import MappingProxyType
 from typing import Any, Iterable, Mapping, Sequence
 
 from .store import (
@@ -191,7 +193,19 @@ class PreferredRepair:
     @classmethod
     def from_branches(cls, branches: Mapping[FactKey, KeyBranch]) -> "PreferredRepair":
         ordered = {k: branches[k] for k in sorted(branches.keys())}
-        return cls(branches=ordered, repair_id=_compute_repair_id(ordered))
+        return cls(branches=MappingProxyType(ordered), repair_id=_compute_repair_id(ordered))
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> "PreferredRepair":
+        copied_branches = {
+            copy.deepcopy(k, memo): copy.deepcopy(v, memo)
+            for k, v in self.branches.items()
+        }
+        clone = PreferredRepair(
+            branches=MappingProxyType(copied_branches),
+            repair_id=self.repair_id,
+        )
+        memo[id(self)] = clone
+        return clone
 
     def get_branch(self, key: KeyInput) -> KeyBranch:
         parsed = FactKey.parse(key)
@@ -389,13 +403,12 @@ def _extend_with_cyclic_scc(
             cur_active = current_state[k].active_versions
             cur_active_ids = {v.version_id for v in cur_active}
             raw_derived = _fire_rules_for_key(k, internal_rules, current_state)
-            filtered_derived: list[KeyVersion] = [
-                v for v in cur_active if isinstance(v, FactVersion) and v.derived_by is not None
-            ]
+            kept_derived: dict[str, KeyVersion] = {}
             for cand in raw_derived:
                 if cand.version_id in cur_active_ids:
+                    kept_derived[cand.version_id] = cand
                     continue
-                # Skip circular self-reinforcement that neither changes value nor strengthens priority
+                # Skip circular self-reinforcement already covered by base/external versions
                 if any(
                     existing.outcome_token == cand.outcome_token
                     and (
@@ -405,11 +418,30 @@ def _extend_with_cyclic_scc(
                             and existing.valid_time == cand.valid_time
                         )
                     )
-                    for existing in cur_active
+                    for existing in base_and_ext[k]
                 ):
                     continue
-                filtered_derived.append(cand)
-            combined = base_and_ext[k] + filtered_derived
+                # Preserve existing equal-or-stronger active provenance when re-derived on this step
+                matching_active = [
+                    existing
+                    for existing in cur_active
+                    if existing.outcome_token == cand.outcome_token
+                    and (
+                        strictly_dominates(existing, cand)
+                        or (
+                            existing.trust == cand.trust
+                            and existing.valid_time == cand.valid_time
+                        )
+                    )
+                ]
+                if matching_active:
+                    for existing in matching_active:
+                        kept_derived[existing.version_id] = existing
+                    continue
+                kept_derived[cand.version_id] = cand
+            combined = base_and_ext[k] + [
+                kept_derived[v_id] for v_id in sorted(kept_derived.keys())
+            ]
             next_per_key_branches.append(prune_key_branches(k, combined))
 
         cur_sig = _assignment_signature(scc_keys, current_state)
@@ -488,6 +520,8 @@ def evaluate_keys_repairs(
     max_fixpoint_steps: int = 32,
 ) -> tuple[PreferredRepair, ...]:
     """Generate maximal preferred repairs over a closed dependency subset of keys."""
+    if max_fixpoint_steps < 1:
+        raise ValueError("max_fixpoint_steps must be >= 1.")
     target_keys = tuple(sorted(set(keys_subset)))
     if not target_keys:
         return (PreferredRepair.from_branches({}),)
@@ -553,6 +587,11 @@ def generate_component_repairs(
     max_fixpoint_steps: int = 32,
 ) -> tuple[tuple[tuple[FactKey, ...], tuple[PreferredRepair, ...]], ...]:
     """Compute maximal preferred repairs independently for each connected dependency component."""
+    if max_fixpoint_steps < 1:
+        raise ValueError("max_fixpoint_steps must be >= 1.")
+    cached = store._get_cached_component_repairs(max_fixpoint_steps)
+    if cached is not None:
+        return cached
     components = connected_key_components(store)
     results: list[tuple[tuple[FactKey, ...], tuple[PreferredRepair, ...]]] = []
     for comp in components:
@@ -562,7 +601,9 @@ def generate_component_repairs(
             max_fixpoint_steps=max_fixpoint_steps,
         )
         results.append((comp, comp_repairs))
-    return tuple(results)
+    frozen = tuple(results)
+    store._set_cached_component_repairs(max_fixpoint_steps, frozen)
+    return frozen
 
 
 def count_preferred_repairs(
